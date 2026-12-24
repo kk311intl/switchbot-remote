@@ -1,4 +1,6 @@
-"""SwitchBot 雲端遙控器：簽章、清單快取、固定指令、學習按鍵、電源切換、場景與錯誤。全部使用假回應，不連網。"""
+"""SwitchBot cloud remote: signature, list cache, fixed commands, learned buttons, power toggle, scenes and errors.
+
+All replies are fake; nothing connects to the network."""
 import base64
 import contextlib
 import hashlib

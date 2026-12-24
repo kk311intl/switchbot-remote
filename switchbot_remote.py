@@ -1,15 +1,18 @@
-"""透過 SwitchBot 雲端 API v1.1 操作紅外線遙控器與場景。
+"""Control infrared remotes and scenes through the SwitchBot cloud API v1.1.
 
-SwitchBot Hub 2 只把部分紅外線設備橋接到 Matter，自訂（DIY）與學習的遙控器不會出現在那裡；
-雲端 API 則都能操作：標準遙控器使用固定指令（turnOn、volumeAdd 等），學習的按鍵以
-SwitchBot app 裡取的名稱送出（commandType 為 "customize"）。API 不會列出遙控器學了哪些按鍵，
-所以送出時要自己給名稱。在 SwitchBot app 建立的場景也可以執行。
+SwitchBot Hub 2 bridges only some infrared devices to Matter; custom (DIY) and learned remotes are
+not among them. The cloud API can operate them all: standard remotes take fixed commands (turnOn,
+volumeAdd and so on), and learned buttons are sent by the name given in the SwitchBot app
+(commandType "customize"). The API does not list which buttons a remote has learned, so you supply
+the name. Scenes created in the app can be run too.
 
-Token 與 Secret 從建構參數傳入，或讀環境變數 SWITCHBOT_TOKEN、SWITCHBOT_SECRET。遙控器與場景
-清單會快取 LIST_TTL 秒，避免用完 API 每日 10,000 次的呼叫額度。紅外線沒有狀態回報：遙控器
-只是一排按鍵。
+The token and secret come from the constructor or from SWITCHBOT_TOKEN and SWITCHBOT_SECRET. The
+lists of remotes and scenes are cached for LIST_TTL seconds to stay within the API's limit of
+10,000 calls a day. Infrared has no feedback, so a remote is just a set of buttons.
 
-命令列用法：python switchbot_remote.py --help
+Error messages, button labels and command-line output are in Traditional Chinese.
+
+Command line: python switchbot_remote.py --help
 """
 from __future__ import annotations
 
@@ -28,14 +31,14 @@ import urllib.request
 import uuid
 
 API = "https://api.switch-bot.com/v1.1"
-LIST_TTL = 1800          # 遙控器與場景清單沿用的秒數
+LIST_TTL = 1800          # seconds the lists of remotes and scenes are reused
 TIMEOUT = 12
 ID = r"[0-9A-Za-z_-]{1,64}"
 MAX_ROWS = 200
 
-# 各遙控器類型的固定指令（API v1.1）；Others 以外的類型都另有 turnOn／turnOff。
+# Fixed commands per remote type (API v1.1); every type except Others also has turnOn and turnOff.
 POWER = [("turnOn", "開"), ("turnOff", "關")]
-TOGGLE = ("power", "電源")   # 輪流送出 turnOn 與 turnOff，即使雲端略過重複指令，每按一次也會切換
+TOGGLE = ("power", "電源")   # sends turnOn and turnOff in turn, so each press switches even if the cloud skips repeats
 STANDARD = {
     "TV": POWER + [("volumeAdd", "音量＋"), ("volumeSub", "音量－"), ("channelAdd", "頻道＋"), ("channelSub", "頻道－")],
     "Light": POWER + [("brightnessUp", "調亮"), ("brightnessDown", "調暗")],
@@ -62,8 +65,9 @@ class SwitchBotError(Exception):
 
 
 def standard_buttons(remote_type: str) -> list[tuple[str, str]]:
-    """遙控器類型的固定指令。用 app 範本學習的 DIY 遙控器（如 "DIY Light"）沿用範本的指令
-    （brightnessUp 有效，學習時取的按鍵名稱則無效）；Others 遙控器不論是否 DIY，都只有學習的按鍵。"""
+    """Fixed commands of a remote type. A DIY remote learned from an app template (such as "DIY Light")
+    keeps the template's commands: brightnessUp works, the names given while learning do not.
+    Remotes of type Others, DIY or not, have learned buttons only."""
     if not isinstance(remote_type, str):
         return []
     base = remote_type.removeprefix("DIY ")
@@ -71,7 +75,7 @@ def standard_buttons(remote_type: str) -> list[tuple[str, str]]:
         return []
     commands = STANDARD.get(base, POWER)
     if base != remote_type:
-        # 學習的遙控器通常只有一顆切換式電源鍵：以一顆「電源」取代開／關。
+        # A learned remote usually has a single power toggle: offer one button instead of on and off.
         commands = [TOGGLE] + [pair for pair in commands if pair not in POWER]
     return commands
 
@@ -88,11 +92,11 @@ class Client:
         self.clock = clock
         self.lock = threading.RLock()
         self.cache = {"at": None, "remotes": [], "scenes": []}
-        self.power = {}   # 遙控器 ID -> 「電源」鍵上次送出的狀態（"on"／"off"），只存在記憶體
+        self.power = {}   # remote ID -> state last sent by the power toggle ("on" or "off"), in memory only
 
     # -------- API
     def request(self, method: str, path: str, body=None, timeout=TIMEOUT):
-        """送出已簽章的請求，回傳回應的 body；失敗時拋出 SwitchBotError。"""
+        """Send a signed request and return the body of the reply; raises SwitchBotError on failure."""
         if not self.token or not self.secret:
             raise SwitchBotError("沒有設定 SwitchBot 的 Token 與 Secret（環境變數 SWITCHBOT_TOKEN、SWITCHBOT_SECRET）")
         stamp, nonce = str(int(self.clock() * 1000)), str(uuid.uuid4())
@@ -123,7 +127,7 @@ class Client:
         return reply.get("body")
 
     def lists(self, force=False):
-        """(遙控器, 場景)，清單未過期就用快取。每個遙控器是 {"id", "name", "type"}，每個場景是 {"id", "name"}。"""
+        """(remotes, scenes), from the cache while it is fresh. A remote is {"id", "name", "type"}, a scene {"id", "name"}."""
         with self.lock:
             now = self.clock()
             if force or self.cache["at"] is None or now - self.cache["at"] >= LIST_TTL:
@@ -146,18 +150,19 @@ class Client:
             raise SwitchBotError(f"找不到{label}「{key}」")
         return found
 
-    # -------- 操作
+    # -------- Actions
     def press(self, remote: str, button: str, learned=False) -> None:
-        """按下遙控器（ID 或名稱）的一個按鍵。
+        """Press a button on a remote, given by ID or name.
 
-        button 是固定指令（如 "turnOn"、"volumeAdd"，也可用中文標籤如「音量＋」）；learned=True 時是
-        學習按鍵在 SwitchBot app 裡的名稱。DIY 遙控器的 "power" 會輪流送出 turnOn 與 turnOff。"""
+        button is a fixed command such as "turnOn" or "volumeAdd", or its Chinese label such as "音量＋".
+        With learned=True it is the name of a learned button in the SwitchBot app. On a DIY remote,
+        "power" sends turnOn and turnOff in turn."""
         target = self._find(self.lists()[0], remote, "遙控器")
         if learned:
             try:
                 self._send(target["id"], button, "customize")
             except SwitchBotError as error:
-                # 雲端對不認得的學習按鍵名稱回應 190。
+                # The cloud answers 190 to a learned button name it does not know.
                 if str(error) == ERRORS[190]:
                     raise SwitchBotError(f"SwitchBot 找不到學習的按鍵「{button}」：名稱要和 SwitchBot app 裡的完全一致；"
                                          "用範本學習的按鍵請改用固定指令") from None
@@ -178,7 +183,7 @@ class Client:
             self.power[target["id"]] = "on" if command == "turnOn" else "off"
 
     def run_scene(self, scene: str) -> None:
-        """執行場景（ID 或名稱）。"""
+        """Run a scene, given by ID or name."""
         target = self._find(self.lists()[1], scene, "場景")
         self.request("POST", f"/scenes/{target['id']}/execute")
 
